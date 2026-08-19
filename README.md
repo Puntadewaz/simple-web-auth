@@ -115,57 +115,6 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 3. Hasil verifikasi dikirim ke `POST /passkeys/login` — kalau valid, Laravel memanggil `$guard->login()` dan meregenerasi sesi, persis seperti login password biasa.
 4. Frontend redirect ke `/dashboard` setelah `onSuccess`.
 
-## Masalah & perbaikan
-
-Log kronologis dari sesi debugging — referensi kalau masalah serupa muncul lagi.
-
-### Bug 1 — Passkey ditolak: origin browser tidak dikenali
-
-**Status:** ✅ Sudah diperbaiki
-
-**Gejala.** Proses passkey (register/login) gagal secara diam-diam di level WebAuthn, terlihat seperti "tidak ada respons".
-
-**Akar masalah.** `config/passkeys.php` tidak pernah di-publish ke proyek, jadi Laravel memakai default paket: `relying_party_id` dan `allowed_origins` diturunkan dari `config('app.url')` (backend, `localhost:8000`) — bukan dari env `PASSKEYS_RELYING_PARTY_ID`/`PASSKEYS_ALLOWED_ORIGINS` yang sudah benar di `.env`. Browser melakukan ceremony dari origin frontend (`localhost:3000`), yang tidak ada di whitelist backend.
-
-**Perbaikan.** Publish `config/passkeys.php` dan ubah agar membaca dari env:
-
-```php
-'relying_party_id' => env('PASSKEYS_RELYING_PARTY_ID', parse_url(config('app.url'), PHP_URL_HOST)),
-'allowed_origins'  => array_filter(explode(',', env('PASSKEYS_ALLOWED_ORIGINS', config('app.url')))),
-```
-
-### Bug 2 — CORS "Missing Allow Origin" ke `http://localhost:8000/`
-
-**Status:** ✅ Sudah dipahami
-
-**Gejala.** Setelah login, muncul error *Cross-Origin Request Blocked* ke path root backend (`/`), padahal tidak ada kode yang secara eksplisit fetch ke path itu.
-
-**Akar masalah.** Laravel/Fortify membalas dengan `redirect()->intended($default)` setiap kali `$request->wantsJson()` bernilai `false`. Method `intended()` memakai URL yang tersimpan di session key `url.intended` kalau ada — dan key itu sempat ter-set ke `/` dari percobaan manual sebelumnya (mengakses backend langsung, guest-redirect, dst). Karena `/` tidak terdaftar di `cors.php` → `paths`, request follow-redirect ini diblokir CORS.
-
-**Perbaikan.** Bukan bug permanen — `session()->pull('url.intended')` otomatis menghapus key itu setelah sekali dipakai, jadi percobaan login berikutnya normal kembali. Yang membuatnya terasa berulang adalah **state sesi lama yang menumpuk** dari banyak percobaan manual.
-
-> **Pelajaran.** Kalau CORS ke path aneh muncul saat debugging, clear cookies dulu sebelum curiga ke kode.
-
-### Bug 3 — Login sukses tapi dashboard selalu lempar balik ke `/login`
-
-**Status:** ⚠️ Perlu verifikasi ulang
-
-**Gejala.** `POST /login` berhasil (200, session cookie ter-`Set-Cookie` dengan benar), `router.push('/dashboard')` jalan, tapi halaman langsung kembali ke `/login`.
-
-**Akar masalah.** `Dashboard` adalah Server Component yang memanggil `getServerUser()` → `serverApiFetch('/api/user')`, meneruskan cookie secara manual (server Next.js tidak otomatis mewarisi cookie jar browser). Sanctum punya middleware `EnsureFrontendRequestsAreStateful` yang **hanya mempercayai session cookie kalau request membawa header `Referer` atau `Origin`** yang cocok dengan `SANCTUM_STATEFUL_DOMAINS`. `fetch()` Node.js (dipakai di server component) **tidak pernah** menyertakan header itu secara otomatis — berbeda dari `fetch` di browser. Akibatnya Sanctum menganggap request bukan dari frontend, jatuh ke autentikasi token, gagal → 401 → `redirect('/login')`.
-
-**Perbaikan.** `frontend/lib/server-api.ts`:
-
-```ts
-const incoming = await nextHeaders();
-const host = incoming.get('host');
-if (host) {
-  headers.set('Referer', `${incoming.get('x-forwarded-proto') ?? 'http'}://${host}/`);
-}
-```
-
-> **Belum final.** **Langkah lanjut wajib:** ulangi login password dari kondisi bersih (clear cookies, restart kedua server) dan konfirmasi dashboard benar-benar tampil tanpa bounce.
-
 ## Setting browser & OS untuk testing
 
 Windows dan macOS punya platform authenticator bawaan (Windows Hello, Touch ID) yang otomatis menampilkan prompt sesuai metode verifikasi yang tersedia di device (fingerprint, face, PIN, atau password) — tidak perlu setup tambahan.
@@ -254,13 +203,5 @@ Bukan sekadar lookup baris di tabel. Empat lapis di action `VerifyPasskey`:
 2. **Cocokkan `user_id`** (kalau konteksnya re-auth spesifik user).
 3. **Verifikasi signature kriptografi** — bukti nyata: signature yang dikirim browser harus valid terhadap public key tersimpan, dan hanya bisa dihasilkan dari private key yang tidak pernah meninggalkan device. Ini yang benar-benar membuktikan kepemilikan, bukan lapis 1–2.
 4. **Update `sign_count`** — deteksi authenticator kloningan di percobaan berikutnya.
-
-## Status & langkah lanjut
-
-**Selesai**
-- Konfigurasi relying party/origin passkey (Bug 1)
-- Pemahaman penyebab CORS root (Bug 2)
-- Pembuatan passkey pertama lewat DevTools Virtual Authenticator di Brave
-- Implementasi kebijakan satu-passkey-per-akun (backend + UI reset)
 
 ---
