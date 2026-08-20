@@ -11,7 +11,6 @@ Frontend dan backend sengaja dijalankan di **origin terpisah** (`localhost:3000`
 - [Instalasi frontend](#instalasi-frontend)
 - [Konfigurasi environment](#konfigurasi-environment)
 - [Alur implementasi](#alur-implementasi)
-- [Masalah & perbaikan](#masalah--perbaikan)
 - [Setting browser & OS untuk testing](#setting-browser--os-untuk-testing)
 - [Cara testing end-to-end](#cara-testing-end-to-end)
 - [Kebijakan satu passkey per akun](#kebijakan-satu-passkey-per-akun)
@@ -41,7 +40,7 @@ Laravel + Fortify + Sanctum + `laravel/passkeys`.
    composer require laravel/fortify laravel/sanctum laravel/passkeys
    ```
 
-2. Publish konfigurasi Fortify dan Sanctum seperti biasa, lalu **wajib publish juga konfigurasi passkeys** — paket ini menyediakan default config, tapi tidak otomatis ter-publish ke `config/passkeys.php` proyek. Tanpa file ini, variabel `PASSKEYS_*` di `.env` diam-diam diabaikan (lihat [Bug 1](#bug-1--passkey-ditolak-origin-browser-tidak-dikenali)).
+2. Publish konfigurasi Fortify dan Sanctum seperti biasa, lalu **wajib publish juga konfigurasi passkeys** — paket ini menyediakan default config, tapi tidak otomatis ter-publish ke `config/passkeys.php` proyek. Tanpa file ini, variabel `PASSKEYS_*` di `.env` diam-diam diabaikan.
 
    ```bash
    php artisan vendor:publish --tag=passkeys-config
@@ -97,7 +96,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 
 > **Catatan.** `SESSION_DOMAIN=localhost` (tanpa port) sengaja dipakai karena cookie browser **tidak membedakan port** — cookie yang di-set backend (`:8000`) tetap terkirim ke frontend (`:3000`) selama domain host-nya sama-sama `localhost`. Jangan tulis `localhost:8000` di sini, itu bukan format domain cookie yang valid.
 
-> **Jangan pernah** set `SESSION_HTTP_ONLY=false` secara permanen. Ini sempat dipakai sebagai tes diagnostik sementara saat debugging (lihat [Bug 3](#bug-3--login-sukses-tapi-dashboard-selalu-lempar-balik-ke-login)) dan sudah dikembalikan ke `true` — HttpOnly wajib aktif di semua environment supaya session cookie tidak bisa dicuri lewat XSS.
+> **Jangan pernah** set `SESSION_HTTP_ONLY=false` secara permanen. Ini sempat dipakai sebagai tes diagnostik sementara saat debugging dan sudah dikembalikan ke `true` — HttpOnly wajib aktif di semua environment supaya session cookie tidak bisa dicuri lewat XSS.
 
 ## Alur implementasi
 

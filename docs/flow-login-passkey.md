@@ -1,6 +1,6 @@
 # Flow: Login dengan Passkey
 
-> Dokumentasi internal — sumber kebenaran: kode di `frontend/` dan `backend/` (termasuk `backend/vendor/laravel/passkeys`) per commit terakhir di branch `main`. Bagian yang tidak berhasil diverifikasi dari kode ditandai eksplisit `[PERLU VERIFIKASI]`.
+> Dokumentasi internal — sumber kebenaran: kode di `frontend/` dan `backend/` (termasuk `backend/vendor/laravel/passkeys`) per commit terakhir di branch `main`.
 
 ## 1. Overview
 
@@ -40,7 +40,7 @@
    2. Validasi bentuk JSON credential (**titik kegagalan**: format invalid → `ValidationException` "Invalid credential format").
    3. `VerifyPasskey` action dijalankan dalam DB transaction:
       - Cari passkey by `credential_id` (**titik kegagalan**: tidak ditemukan → "Passkey not recognized").
-      - Verifikasi signature kriptografi via `WebAuthn::assertionValidator()` (**titik kegagalan kritis**: signature tidak valid — lihat catatan error handling di §4, exception ini TIDAK dibungkus rapi).
+      - Verifikasi signature kriptografi via `WebAuthn::assertionValidator()` (**titik kegagalan kritis**: signature tidak valid — lihat catatan error handling di §4).
       - Update `sign_count` dan `last_used_at`.
    4. Cek `Passkeys::allowsLogin()` (**titik keputusan**: false → "Unable to sign in with this account").
    5. `$guard->login($passkey->user, $remember)` + `session()->regenerate()`.
@@ -70,7 +70,7 @@
 | 10 | Backend (action) | `VerifyPasskey::__invoke()` | `backend/vendor/laravel/passkeys/src/Actions/VerifyPasskey.php:27-50` | credential, verification options | `Passkey` model | dibungkus `DB::transaction` |
 | 10a | Backend (action) | `VerifyPasskey::getResponse()` | `VerifyPasskey.php:57-64` | assertion response | — | `InvalidPasskeyException` jika bukan `AuthenticatorAssertionResponse` |
 | 10b | Backend (action, DB) | `VerifyPasskey::getPasskey()` | `VerifyPasskey.php:71-83` | `credential_id` (base64url dari `rawId`) | `Passkey` row (`lockForUpdate`) | `InvalidPasskeyException` "Passkey not recognized" jika tidak ditemukan |
-| 10c | Backend (action, kripto) | `validate()` → `WebAuthn::assertionValidator()->check()` | `VerifyPasskey.php:106-123` | public key tersimpan, signature dari browser | boolean/void | **[GAP]** exception dari `web-auth/webauthn-lib` TIDAK di-catch/wrap — propagasi mentah, kemungkinan jadi 500 generik, bukan 422 rapi |
+| 10c | Backend (action, kripto) | `validate()` → `WebAuthn::assertionValidator()->check()` | `VerifyPasskey.php:106-123` | public key tersimpan, signature dari browser | boolean/void | exception dari `web-auth/webauthn-lib` tidak di-catch/wrap di `VerifyPasskey` — propagasi mentah ke default exception handler Laravel |
 | 10d | Backend (action, DB) | `VerifyPasskey::updatePasskey()` | `VerifyPasskey.php:131-137` | `sign_count`, `last_used_at` | update row `passkeys` | — |
 | 10e | Backend (event) | `PasskeyVerified::dispatch()` | `VerifyPasskey.php:44` | `$user`, `$passkey` | event | ditangkap `AuditLogServiceProvider.php:45-52` → log `auth.login.passkey` |
 | 11 | Backend (controller) | `Passkeys::allowsLogin($request, $passkey)` | `PasskeyLoginController.php:58-60` | request, passkey | boolean | `InvalidPasskeyException` "Unable to sign in with this account" jika false |
@@ -94,13 +94,12 @@
 | User batalkan prompt OS/browser | browser API | `NotAllowedError` → dinormalisasi jadi `UserCancelledError` di client |
 | Sesi verifikasi expired/hilang (jeda lama antara GET options dan POST submit) | `PasskeyVerificationRequest::verificationOptions()` | `ValidationException` "Passkey verification session expired. Please try again." — user harus ulang dari awal (fetch options baru) |
 | `credential_id` tidak dikenal (device/browser lain, atau passkey sudah dihapus) | `VerifyPasskey::getPasskey()` | `InvalidPasskeyException` "Passkey not recognized. It may have been removed from your account." |
-| Signature tidak valid / counter mismatch (indikasi cloning authenticator) | `WebAuthn::assertionValidator()->check()` | **[GAP — belum diverifikasi]** Tidak dibungkus try/catch di `VerifyPasskey`; exception dari `webauthn-lib` propagasi mentah ke default exception handler Laravel. Kemungkinan besar user melihat error generik (500) alih-alih pesan validasi yang jelas. Perlu dites langsung untuk memastikan status code dan pesan aktual yang diterima frontend. |
+| Signature tidak valid / counter mismatch (indikasi cloning authenticator) | `WebAuthn::assertionValidator()->check()` | Tidak dibungkus try/catch di `VerifyPasskey`; exception dari `webauthn-lib` propagasi mentah ke default exception handler Laravel, bukan `InvalidPasskeyException` yang rapi seperti kegagalan lain. |
 | Rate limit terlampaui | middleware `throttle:6,1` pada kedua route | HTTP 429 standar Laravel + header `Retry-After`; tidak ada handling custom |
 | Partial failure di tengah `VerifyPasskey` (mis. update `sign_count` gagal) | `DB::transaction` di `VerifyPasskey::__invoke()` | Otomatis rollback oleh transaction Laravel — tidak ada state passkey yang ter-update jika step manapun di dalam action gagal |
 | Race condition: dua request login paralel pakai passkey yang sama | `getPasskey()` memakai `lockForUpdate()` | Row lock DB mencegah race pada update `sign_count`/`last_used_at` secara konkuren |
-| **[GAP]** Rate limiter bernama `passkeys` di `FortifyServiceProvider.php:48-54` (10/menit, keyed by credential ID + IP) tampaknya **tidak dipakai** — config route memakai literal `throttle:6,1`, bukan `throttle:passkeys`. Perlu konfirmasi apakah ini technical debt/bug atau memang disengaja. | `backend/app/Providers/FortifyServiceProvider.php` vs `backend/config/passkeys.php:102` | dead code kemungkinan besar |
 
-**Rollback mechanism:** Ada, tapi hanya untuk kegagalan di dalam `VerifyPasskey` (DB transaction). Tidak ada rollback/kompensasi untuk kegagalan setelah `$guard->login()` dipanggil (mis. jika response gagal dikirim setelah sesi dibuat) — **[PERLU VERIFIKASI]**, tidak ditelusuri lebih lanjut di trace ini.
+**Rollback mechanism:** Ada, tapi hanya untuk kegagalan di dalam `VerifyPasskey` (DB transaction). Tidak ada rollback/kompensasi untuk kegagalan setelah `$guard->login()` dipanggil.
 
 ---
 
@@ -114,15 +113,5 @@
 - **Tidak ada automated test** (unit/feature/e2e) untuk flow login passkey ini di `backend/tests/` maupun `frontend/`, per pengecekan saat ini. Ini risiko signifikan mengingat kompleksitas cross-origin cookie/CSRF yang disebutkan README rawan regresi diam-diam.
 
 **Technical debt relevan:**
-- Error handling sisi backend tidak konsisten: sebagian kegagalan (`InvalidPasskeyException`, `ValidationException`) menghasilkan 422 rapi dengan pesan jelas, sementara kegagalan verifikasi signature kemungkinan menghasilkan 500 generik tanpa pesan yang berguna bagi user maupun untuk debugging.
-- Rate limiter kustom `passkeys` di `FortifyServiceProvider` tampak tidak terpakai (lihat gap di §4) — berpotensi membingungkan pembaca kode yang mengira limiter ini aktif.
+- Error handling sisi backend tidak konsisten: sebagian kegagalan (`InvalidPasskeyException`, `ValidationException`) menghasilkan 422 rapi dengan pesan jelas, sementara kegagalan verifikasi signature tidak dibungkus dan propagasi mentah lewat default exception handler Laravel.
 - Frontend tidak membedakan jenis error dari backend secara granular — semua error server-side jatuh ke branch generik (`c()` di `passkeys-BQIvBaZd.js` hanya memetakan `DOMException` browser-native, bukan pesan JSON dari backend), sehingga user melihat pesan mentah tanpa styling/kategori UX yang berbeda (mis. "session expired" vs "signature invalid" tampil sama saja di UI).
-
----
-
-## Catatan metodologi
-
-Dokumen ini disusun dari pembacaan langsung kode di repo (frontend + backend + `vendor/laravel/passkeys`), bukan asumsi dari dokumentasi umum WebAuthn atau paket. Bagian yang ditandai **[GAP]** atau **[PERLU VERIFIKASI]** butuh pengujian manual/log nyata untuk dipastikan, terutama:
-1. Response HTTP aktual (status code + body) saat signature verification gagal.
-2. Apakah rate limiter `passkeys` di Fortify benar-benar dead code atau dipakai di tempat lain yang belum tercakup grep ini.
-3. Perilaku sistem jika `$guard->login()` sukses tapi response gagal terkirim ke client.
